@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="mk">
+<head>
+<meta charset="utf-8" />
+<title>Амортизациска табела — Банкарски систем</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet">
+
+<style>
+    body { padding:30px; font-family: Inter, Roboto, Arial; background:#f4f7fb; }
+    .sheet { background:white; padding:18px; border-radius:8px; box-shadow:0 6px 18px rgba(33,33,33,0.06); }
+    .grid { display:grid; grid-template-columns: 1fr 1fr; gap:18px; }
+    label { font-weight:600; display:block; margin-bottom:6px; }
+    input[type="number"], input[type="text"], input[type="date"] { width:100%; padding:8px 10px; border-radius:6px; border:1px solid #d0d7e0; }
+    table { width:100%; border-collapse:collapse; margin-top:14px; font-size:13px; }
+    table thead th { background:#eef3ff; border:1px solid #d6dfee; padding:8px; text-align:center; }
+    table tbody td { border:1px solid #eceff3; padding:6px; text-align:right; }
+    table tbody td.left { text-align:left; }
+    .controls { margin-top:12px; display:flex; gap:8px; }
+    .summary { display:flex; gap:14px; margin-top:12px; flex-wrap:wrap; }
+    .summary .card { padding:8px 12px; border-radius:6px; background:#fff; border:1px solid #e6eef7; }
+    .small { font-size:12px; color:#555; }
+</style>
+</head>
+<body>
+<div class="sheet container-lg">
+
+    <h2 class="mb-3">Банкарски систем — Амортизација</h2>
+
+    <div class="grid">
+        <div>
+            <label>Кредит (главница)</label>
+            <input id="Kredit" type="number" step="100" value="">
+
+            <label class="mt-2">Камата (% годишна)</label>
+            <input id="Kamata" type="number" step="0.0001" value="">
+
+            <label class="mt-2">Време (години)</label>
+            <input id="Vreme" type="number" step="1" value="">
+
+            <label class="mt-2">Број на плаќања годишно (m)</label>
+            <input id="Vka" type="number" step="1" value="">
+
+            <label class="mt-2">Почетен датум (YYYY-MM-DD)</label>
+            <input id="PocetenDatum" type="date">
+
+            <label class="mt-2">Дополнителна уплата по период (Extra per payment)</label>
+            <input id="Extra" type="number" step="0.01" value="0">
+
+            <label class="mt-2">Опционално: еднократна предвремена уплата (на број на плаќање #)</label>
+            <div style="display:flex; gap:6px;">
+                <input id="OneTimeExtraAmt" type="number" step="0.01" placeholder="Сума" style="flex:1">
+                <input id="OneTimeExtraAt" type="number" step="1" placeholder="# на плаќање" style="width:110px">
+            </div>
+
+            <div class="controls">
+                <button class="btn btn-primary" onclick="generateSchedule()">Генерирај табела</button>
+                <button class="btn btn-outline-secondary" onclick="downloadCSV()">Генерирај CSV</button>
+            </div>
+        </div>
+
+        <div>
+            <div class="summary">
+                <div class="card">
+                    <div class="small">Месечна/периодична рата (PMT)</div>
+                    <div id="PMTdisplay" style="font-weight:700; font-size:16px">-</div>
+                </div>
+
+                <div class="card">
+                    <div class="small">Вкупно планирани плаќања (N)</div>
+                    <div id="Ndisplay" style="font-weight:700; font-size:16px">-</div>
+                </div>
+
+                <div class="card">
+                    <div class="small">Вкупно реални плаќања</div>
+                    <div id="Realdisplay" style="font-weight:700; font-size:16px">-</div>
+                </div>
+
+                <div class="card">
+                    <div class="small">Предвремено платено</div>
+                    <div id="TotalEarly" style="font-weight:700; font-size:16px">0.00</div>
+                </div>
+
+                <div class="card">
+                    <div class="small">Вкупна камата</div>
+                    <div id="TotalInterest" style="font-weight:700; font-size:16px">0.00</div>
+                </div>
+
+                <div class="card">
+                    <div class="small">Заштедени години</div>
+                    <div id="SavedYears" style="font-weight:700; font-size:16px">0.00</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Конечна табела -->
+    <div id="tableWrap" style="overflow:auto; margin-top:18px; max-height:520px;">
+        <table id="amortTable" class="table table-sm">
+            <thead>
+                <tr>
+                    <th>БР. ОТПЛАТА</th>
+                    <th>ДАТУМ НА ОТПЛАТА</th>
+                    <th>КРЕДИТ ПРЕД ОТПЛАТА</th>
+                    <th>МЕСЕЧНА РАТА</th>
+                    <th>ДОПОЛНИТЕЛНИ ТРОШОЦИ</th>
+                    <th>ВКУПНА ОТПЛАТА</th>
+                    <th>ГЛАВНИНЦА</th>
+                    <th>КАМАТА</th>
+                    <th>КРЕДИТ ПО ОТПЛАТА</th>
+                    <th>СЕВКУПНА КАМАТА</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+    </div>
+
+</div>
+
+<script>
+function addMonthsToDate(startISO, monthsToAdd) {
+    if (!startISO) return "";
+    let d = new Date(startISO + "T00:00:00");
+    let y = d.getFullYear();
+    let m = d.getMonth();
+    let day = d.getDate();
+    let newMonthIndex = m + monthsToAdd;
+    let ny = y + Math.floor(newMonthIndex / 12);
+    let nm = ((newMonthIndex % 12) + 12) % 12;
+    let candidate = new Date(ny, nm, day);
+    if (candidate.getMonth() !== nm) {
+        candidate = new Date(ny, nm + 1, 0);
+    }
+    return candidate.toISOString().split('T')[0];
+}
+
+function formatNumber(x) {
+    return (Math.round((x + 1e-12) * 100) / 100).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+}
+
+function generateSchedule() {
+    let principal = parseFloat(document.getElementById("Kredit").value) || 0;
+    let annualRate = parseFloat(document.getElementById("Kamata").value) || 0;
+    let years = parseFloat(document.getElementById("Vreme").value) || 0;
+    let m = parseInt(document.getElementById("Vka").value) || 12;
+    let startDate = document.getElementById("PocetenDatum").value;
+    let extraPer = parseFloat(document.getElementById("Extra").value) || 0;
+    let oneTimeAmt = parseFloat(document.getElementById("OneTimeExtraAmt").value) || 0;
+    let oneTimeAt = parseInt(document.getElementById("OneTimeExtraAt").value) || 0;
+
+    if (principal <= 0 || years <= 0 || m <= 0) {
+        alert("Внеси валидни Главница/Години/Вкаматување");
+        return;
+    }
+
+    const Nplan = Math.round(years * m);
+    const periodRate = annualRate / 100.0 / m;
+
+    let PMT;
+    if (Math.abs(periodRate) < 1e-14) {
+        PMT = principal / Nplan;
+    } else {
+        let pow = Math.pow(1 + periodRate, Nplan);
+        PMT = principal * (periodRate * pow) / (pow - 1);
+    }
+
+    const tbody = document.querySelector("#amortTable tbody");
+    tbody.innerHTML = "";
+
+    let balance = principal;
+    let cumInterest = 0;
+    let totalEarly = 0;
+    let rows = [];
+    let i = 1;
+
+    while ((balance > 1e-8) && (i <= 100000)) {
+        if (i > Nplan*5) break;
+
+        let monthsToAdd = Math.round((i - 1) * 12 / m);
+        let payDate = addMonthsToDate(startDate, monthsToAdd);
+
+        let interest = balance * periodRate;
+        let scheduled = PMT;
+        let extra = extraPer;
+        if (oneTimeAmt > 0 && oneTimeAt === i) {
+            extra += oneTimeAmt;
+        }
+
+        let tentativeTotal = scheduled + extra;
+
+        if (tentativeTotal >= balance + interest - 1e-9) {
+            let totalPayment = balance + interest;
+            let principalPart = balance;
+            let ending = 0;
+            cumInterest += interest;
+            totalEarly += extra;
+            rows.push({
+                no: i,
+                date: payDate,
+                begin: balance,
+                scheduled: scheduled,
+                extra: extra,
+                total: totalPayment,
+                principal: principalPart,
+                interest: interest,
+                ending: ending,
+                cumInterest: cumInterest
+            });
+            balance = 0;
+            i++;
+            break;
+        } else {
+            let totalPayment = tentativeTotal;
+            let principalPart = totalPayment - interest;
+            let ending = balance - principalPart;
+            if (ending < 1e-10) ending = 0;
+            cumInterest += interest;
+            totalEarly += extra;
+            rows.push({
+                no: i,
+                date: payDate,
+                begin: balance,
+                scheduled: scheduled,
+                extra: extra,
+                total: totalPayment,
+                principal: principalPart,
+                interest: interest,
+                ending: ending,
+                cumInterest: cumInterest
+            });
+            balance = ending;
+            i++;
+        }
+
+        if (i > Nplan + 5) {
+            if (balance > 1e-6) {
+                console.warn("Stopping: reached Nplan + buffer, remaining balance:", balance);
+            }
+            break;
+        }
+    }
+
+    rows.forEach(r => {
+        let tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td class="left">${r.no}</td>
+            <td class="left">${r.date}</td>
+            <td>${formatNumber(r.begin)}</td>
+            <td>${formatNumber(r.scheduled)}</td>
+            <td>${formatNumber(r.extra)}</td>
+            <td>${formatNumber(r.total)}</td>
+            <td>${formatNumber(r.principal)}</td>
+            <td>${formatNumber(r.interest)}</td>
+            <td>${formatNumber(r.ending)}</td>
+            <td>${formatNumber(r.cumInterest)}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+
+    let realCount = rows.length;
+    let savedYears = (Nplan - realCount) / m;
+    if (savedYears < 0) savedYears = 0;
+
+    let totalInterest = rows.length ? rows[rows.length - 1].cumInterest : 0;
+
+    document.getElementById("PMTdisplay").innerText = formatNumber(PMT);
+    document.getElementById("Ndisplay").innerText = Nplan;
+    document.getElementById("Realdisplay").innerText = realCount;
+    document.getElementById("TotalEarly").innerText = formatNumber(totalEarly);
+    document.getElementById("TotalInterest").innerText = formatNumber(totalInterest);
+    document.getElementById("SavedYears").innerText = formatNumber(savedYears);
+}
+
+function downloadCSV() {
+    const rows = Array.from(document.querySelectorAll("#amortTable tr")).map(tr =>
+        Array.from(tr.querySelectorAll('th,td')).map(td =>
+            td.innerText.replace(/,/g,'')
+        )
+    );
+
+    // *** UTF-8 BOM ***
+    let csv = '\uFEFF' + rows.map(r => r.join(',')).join('\n');
+
+    let blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});
+    let url = URL.createObjectURL(blob);
+
+    let a = document.createElement('a');
+    a.href = url;
+    a.download = 'amortization.csv';
+    a.click();
+
+    URL.revokeObjectURL(url);
+}
+
+
+window.addEventListener('load', () => {
+    if (!document.getElementById("PocetenDatum").value) {
+        let d = new Date();
+        document.getElementById("PocetenDatum").value = d.toISOString().split('T')[0];
+    }
+});
+</script>
+
+</body>
+</html>
